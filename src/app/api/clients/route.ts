@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServiceRoleClient } from '@/lib/supabase';
 import { getAuthUser } from '@/lib/auth';
 import { normalizePhone } from '@/lib/phone';
+import { extractChannelBranchId } from '@/lib/channel-branch';
 
-// GET /api/clients?page=1&limit=10&ai_enabled=true&search=john
+// GET /api/clients?page=1&limit=10&ai_enabled=true&search=john&branchId=...
 export async function GET(request: NextRequest) {
   try {
     const user = await getAuthUser();
@@ -15,15 +16,41 @@ export async function GET(request: NextRequest) {
     const limitParam = searchParams.get('limit');
     const search = searchParams.get('search')?.trim() || '';
     const platform = searchParams.get('platform')?.trim() || '';
+    const branchId = (searchParams.get('branchId') || searchParams.get('branch_id') || '').trim();
     const includeMessages = searchParams.get('include_messages') === 'true';
 
     const paginated = pageParam !== null && limitParam !== null;
     const page = Math.max(1, parseInt(pageParam || '1', 10));
     const limit = Math.min(100, Math.max(1, parseInt(limitParam || '10', 10)));
 
+    // Fetch Channel & Branch metadata in parallel (small lookup tables) to map channel -> branch
+    const [{ data: channelsData }, { data: branchesData }] = await Promise.all([
+      supabase.from('Channel').select('id, name, type, variables'),
+      supabase.from('Branch').select('id, name, nameAr'),
+    ]);
+
+    const branchMap = new Map<string, { id: string; name: string; nameAr: string }>();
+    for (const b of branchesData || []) {
+      branchMap.set(b.id, { id: b.id, name: b.name || '', nameAr: b.nameAr || b.name || '' });
+    }
+
+    const channelBranchMap = new Map<string, string>();
+    const branchChannelIds = new Map<string, string[]>();
+    const allBranchLinkedChannelIds: string[] = [];
+    for (const ch of channelsData || []) {
+      const bId = extractChannelBranchId(ch);
+      if (bId) {
+        channelBranchMap.set(ch.id, bId);
+        allBranchLinkedChannelIds.push(ch.id);
+        const list = branchChannelIds.get(bId) || [];
+        list.push(ch.id);
+        branchChannelIds.set(bId, list);
+      }
+    }
+
     const selectFields = includeMessages
-      ? '*, Channel(name, type), Message(*), Booking(id)'
-      : '*, Channel(name, type), Booking(id)';
+      ? '*, Channel(name, type), Message(*), Booking(id, branchId)'
+      : '*, Channel(name, type), Booking(id, branchId)';
 
     let query = supabase.from('Client').select(selectFields, paginated ? { count: 'exact' } : undefined).order('last_interaction_at', { ascending: false });
     
@@ -33,6 +60,21 @@ export async function GET(request: NextRequest) {
 
     if (platform && platform !== 'all') {
       query = query.eq('platform', platform);
+    }
+
+    // Server-side branch filtering when paginated (e.g. Chat infinite scroll)
+    if (paginated && branchId && branchId !== 'all') {
+      if (branchId === 'unassigned') {
+        if (allBranchLinkedChannelIds.length > 0) {
+          query = query.or(`channel_id.is.null,channel_id.not.in.(${allBranchLinkedChannelIds.join(',')})`);
+        }
+      } else {
+        const matchingChannels = branchChannelIds.get(branchId) || [];
+        if (matchingChannels.length === 0) {
+          return NextResponse.json({ data: [], total: 0 });
+        }
+        query = query.in('channel_id', matchingChannels);
+      }
     }
 
     if (search) {
@@ -53,14 +95,38 @@ export async function GET(request: NextRequest) {
 
     if (error) throw error;
 
-    // Map Message relation to messages array for frontend compatibility and calculate bookings_count
-    // Normalize platform from Channel.type if available, falling back to Client.platform
-    const mapped = (clients || []).map((client: any) => ({
-      ...client,
-      platform: client.Channel?.type || client.platform || 'whatsapp',
-      messages: client.Message || [],
-      bookings_count: client.Booking ? client.Booking.length : 0
-    }));
+    // Map Message relation to messages array for frontend compatibility, calculate bookings_count,
+    // and attach resolved branch metadata (from Channel.variables.branch_id or client's Bookings)
+    let mapped = (clients || []).map((client: any) => {
+      const channelBranchId = client.channel_id ? channelBranchMap.get(client.channel_id) || '' : '';
+      const bookingBranchIds: string[] = Array.isArray(client.Booking)
+        ? client.Booking.map((b: any) => b?.branchId).filter((id: any): id is string => Boolean(id))
+        : [];
+      const uniqueBranchIds = Array.from(
+        new Set([channelBranchId, ...bookingBranchIds].filter(Boolean))
+      );
+      const primaryBranchId = channelBranchId || bookingBranchIds[0] || null;
+      const primaryBranch = primaryBranchId ? branchMap.get(primaryBranchId) : null;
+
+      return {
+        ...client,
+        platform: client.Channel?.type || client.platform || 'whatsapp',
+        messages: client.Message || [],
+        bookings_count: client.Booking ? client.Booking.length : 0,
+        branchId: primaryBranchId,
+        branchIds: uniqueBranchIds,
+        branchName: primaryBranch?.name || null,
+        branchNameAr: primaryBranch?.nameAr || null,
+      };
+    });
+
+    if (!paginated && branchId && branchId !== 'all') {
+      if (branchId === 'unassigned') {
+        mapped = mapped.filter((c: any) => !c.branchId);
+      } else {
+        mapped = mapped.filter((c: any) => c.branchIds.includes(branchId));
+      }
+    }
 
     if (paginated) {
       return NextResponse.json({ data: mapped, total: count ?? 0 });

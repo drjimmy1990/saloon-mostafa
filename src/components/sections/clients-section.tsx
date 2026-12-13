@@ -21,6 +21,7 @@ import {
   CalendarCheck,
   UserCheck,
   UserX,
+  Building2,
 } from "lucide-react";
 import {
   Card,
@@ -89,6 +90,16 @@ export interface Client {
   channel_id?: string;
   auth_user_id?: string | null;
   Channel?: { name: string; type: string } | null;
+  branchId?: string | null;
+  branchIds?: string[];
+  branchName?: string | null;
+  branchNameAr?: string | null;
+}
+
+interface BranchOption {
+  id: string;
+  name: string;
+  nameAr?: string;
 }
 
 import { maskPhone, maskName, maskText } from "@/lib/demo-mask";
@@ -109,20 +120,23 @@ export function ClientsSection() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [aiFilter, setAiFilter] = useState<"all" | "active" | "inactive">("all");
+  const [branchFilter, setBranchFilter] = useState<string>("all");
   const [channelFilter, setChannelFilter] = useState<string>("all");
   const [clientTypeFilter, setClientTypeFilter] = useState<string>("all");
   const [staffFilter, setStaffFilter] = useState<string>("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [staffList, setStaffList] = useState<{ id: string; name: string }[]>([]);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
 
   const uniqueChannels = useMemo(() => {
     const channelMap = new Map<string, { value: string, label: string }>();
     clients.forEach(c => {
       const value = c.channel_id || c.platform;
       if (value && !channelMap.has(value)) {
-        const name = c.Channel?.name || c.platform || "Unknown";
+        const branchLabel = rtl ? (c.branchNameAr || c.branchName) : (c.branchName || c.branchNameAr);
         const type = c.Channel?.type || c.platform || "Unknown";
+        const name = branchLabel || c.Channel?.name || c.platform || "Unknown";
         channelMap.set(value, {
           value,
           label: `${name} (${type})`
@@ -130,7 +144,7 @@ export function ClientsSection() {
       }
     });
     return Array.from(channelMap.values());
-  }, [clients]);
+  }, [clients, rtl]);
 
   // Form state
   const [formName, setFormName] = useState("");
@@ -155,6 +169,7 @@ export function ClientsSection() {
   React.useEffect(() => {
     fetchClients();
     fetch('/api/staff').then(r => r.json()).then(data => setStaffList(Array.isArray(data) ? data : [])).catch(console.error);
+    fetch('/api/branches').then(r => r.json()).then(data => setBranches(Array.isArray(data) ? data : [])).catch(console.error);
   }, []);
 
   // ─── Filtering ────────────────────────────────────────────────────────────
@@ -179,6 +194,14 @@ export function ClientsSection() {
       result = result.filter((c) => c.ai_enabled === false);
     }
 
+    if (branchFilter === "unassigned") {
+      result = result.filter((c) => !c.branchId);
+    } else if (branchFilter !== "all") {
+      result = result.filter(
+        (c) => c.branchId === branchFilter || (Array.isArray(c.branchIds) && c.branchIds.includes(branchFilter))
+      );
+    }
+
     if (channelFilter !== "all") {
       result = result.filter((c) => (c.channel_id || c.platform) === channelFilter);
     }
@@ -190,7 +213,7 @@ export function ClientsSection() {
     }
 
     return result;
-  }, [clients, searchQuery, aiFilter, channelFilter, clientTypeFilter, staffFilter, dateFrom, dateTo]);
+  }, [clients, searchQuery, aiFilter, branchFilter, channelFilter, clientTypeFilter, staffFilter, dateFrom, dateTo]);
 
   // ─── Handlers ─────────────────────────────────────────────────────────────
 
@@ -293,11 +316,11 @@ export function ClientsSection() {
       {/* Action Bar */}
       <div
         className={cn(
-          "flex flex-col sm:flex-row gap-3",
+          "flex flex-wrap gap-3",
           ""
         )}
       >
-        <div className="relative flex-1 min-w-0">
+        <div className="relative flex-1 min-w-[200px]">
           <Search
             className={cn(
               "absolute top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground",
@@ -314,6 +337,28 @@ export function ClientsSection() {
             )}
           />
         </div>
+        <Select
+          value={branchFilter}
+          onValueChange={(val: string) => setBranchFilter(val)}
+        >
+          <SelectTrigger className={cn("w-[165px] shrink-0", rtl && "font-arabic")}>
+            <Building2 className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+            <SelectValue placeholder={rtl ? "تصفية الفرع" : "Filter Branch"} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all" className={cn(rtl && "font-arabic")}>
+              {rtl ? "كل الفروع" : "All Branches"}
+            </SelectItem>
+            {branches.map((b) => (
+              <SelectItem key={b.id} value={b.id} className={cn(rtl && "font-arabic")}>
+                {rtl ? b.nameAr || b.name : b.name}
+              </SelectItem>
+            ))}
+            <SelectItem value="unassigned" className={cn(rtl && "font-arabic")}>
+              {rtl ? "غير محدد" : "Unassigned"}
+            </SelectItem>
+          </SelectContent>
+        </Select>
         <Select
           value={channelFilter}
           onValueChange={(val: string) => setChannelFilter(val)}
@@ -425,7 +470,12 @@ export function ClientsSection() {
                 {t(locale, "clients.totalClients")}
               </p>
               <p className="text-2xl font-bold tabular-nums">
-                {isLoading ? "..." : clients.length}
+                {isLoading ? "..." : filteredClients.length}
+                {!isLoading && filteredClients.length !== clients.length && (
+                  <span className={cn("text-xs font-normal text-muted-foreground ms-2", rtl && "font-arabic")}>
+                    {rtl ? `من أصل ${clients.length}` : `of ${clients.length}`}
+                  </span>
+                )}
               </p>
             </div>
           </div>
@@ -445,8 +495,8 @@ export function ClientsSection() {
                   <TableHead className={cn(rtl && "text-right font-arabic", "w-[150px]")}>
                     {t(locale, "clients.clientPhone")}
                   </TableHead>
-                  <TableHead className={cn(rtl && "text-right font-arabic", "w-[150px]")}>
-                    {rtl ? "القناة" : "Channel"}
+                  <TableHead className={cn(rtl && "text-right font-arabic", "w-[160px]")}>
+                    {rtl ? "الفرع / القناة" : "Branch / Channel"}
                   </TableHead>
                   <TableHead className={cn(rtl && "text-right font-arabic", "w-[120px]")}>
                     {rtl ? "حالة البوت" : "Bot Status"}
@@ -543,9 +593,12 @@ export function ClientsSection() {
                         {maskPhone(client.phone, isDemo)}
                       </TableCell>
                       <TableCell className={cn(rtl && "text-right")}>
-                        <div className="flex flex-col">
+                        <div className="flex flex-col gap-0.5">
                           <span className={cn("font-medium", rtl && "font-arabic")}>
-                            {client.Channel?.name || client.platform || "-"}
+                            {(rtl ? client.branchNameAr || client.branchName : client.branchName || client.branchNameAr) ||
+                              client.Channel?.name ||
+                              client.platform ||
+                              "-"}
                           </span>
                           <span className="text-[10px] text-muted-foreground uppercase tracking-wider">
                             {client.Channel?.type || client.platform || "-"}

@@ -11,6 +11,7 @@ import {
   TrendingUp,
   ArrowUpRight,
   ArrowDownRight,
+  Building2,
 } from "lucide-react";
 import {
   Card,
@@ -28,6 +29,13 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   ChartContainer,
   ChartTooltip,
@@ -187,19 +195,35 @@ export function DashboardSection() {
   const rtl = isRTL(locale);
   const [stats, setStats] = React.useState<any>(null);
   const [loading, setLoading] = React.useState(true);
+  const [branchFilter, setBranchFilter] = React.useState<string>("all");
+  const [branches, setBranches] = React.useState<{ id: string; name: string; nameAr?: string }[]>([]);
 
   React.useEffect(() => {
-    fetch('/api/dashboard')
+    fetch('/api/branches')
+      .then(res => (res.ok ? res.json() : []))
+      .then(data => setBranches(Array.isArray(data) ? data : []))
+      .catch(err => console.error('Failed to fetch branches', err));
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    setLoading(true);
+    const url = branchFilter && branchFilter !== "all"
+      ? `/api/dashboard?branchId=${encodeURIComponent(branchFilter)}`
+      : '/api/dashboard';
+    fetch(url)
       .then(res => res.json())
       .then(data => {
+        if (!active) return;
         setStats(data);
         setLoading(false);
       })
       .catch(err => {
         console.error('Failed to fetch dashboard stats', err);
-        setLoading(false);
+        if (active) setLoading(false);
       });
-  }, []);
+    return () => { active = false; };
+  }, [branchFilter]);
 
   const channelPerformanceData = stats?.channelPerformanceData || [
     { channel: "WhatsApp", channelAr: "واتساب", messages: 0 },
@@ -256,24 +280,50 @@ export function DashboardSection() {
 
   return (
     <div className="space-y-6">
-      {/* ── Title Area ──────────────────────────────────────────────────── */}
-      <div className="space-y-1">
-        <h2
-          className={cn(
-            "text-2xl font-bold tracking-tight",
-            rtl && "font-arabic text-right"
-          )}
-        >
-          {t(locale, "dashboard.title")}
-        </h2>
-        <p
-          className={cn(
-            "text-muted-foreground text-sm",
-            rtl && "font-arabic text-right"
-          )}
-        >
-          {t(locale, "dashboard.subtitle")}
-        </p>
+      {/* ── Title Area & Branch Filter ──────────────────────────────────── */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="space-y-1">
+          <h2
+            className={cn(
+              "text-2xl font-bold tracking-tight",
+              rtl && "font-arabic text-right"
+            )}
+          >
+            {t(locale, "dashboard.title")}
+          </h2>
+          <p
+            className={cn(
+              "text-muted-foreground text-sm",
+              rtl && "font-arabic text-right"
+            )}
+          >
+            {t(locale, "dashboard.subtitle")}
+          </p>
+        </div>
+
+        {branches.length > 0 && (
+          <Select value={branchFilter} onValueChange={setBranchFilter}>
+            <SelectTrigger
+              className={cn(
+                "w-full sm:w-[210px] h-10 bg-background",
+                rtl && "font-arabic"
+              )}
+            >
+              <Building2 className="w-4 h-4 text-muted-foreground shrink-0" />
+              <SelectValue placeholder={rtl ? "كل الفروع" : "All Branches"} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all" className={cn(rtl && "font-arabic")}>
+                {rtl ? "جميع الفروع" : "All Branches"}
+              </SelectItem>
+              {branches.map((b) => (
+                <SelectItem key={b.id} value={b.id} className={cn(rtl && "font-arabic")}>
+                  {rtl ? b.nameAr || b.name : b.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </div>
 
       {/* ── KPI Cards ───────────────────────────────────────────────────── */}
@@ -519,6 +569,11 @@ export function DashboardSection() {
                   <TableHead
                     className={cn("whitespace-nowrap", rtl && "text-right font-arabic")}
                   >
+                    {rtl ? "الفرع" : "Branch"}
+                  </TableHead>
+                  <TableHead
+                    className={cn("whitespace-nowrap", rtl && "text-right font-arabic")}
+                  >
                     {t(locale, "bookings.channelSource")}
                   </TableHead>
                   <TableHead
@@ -557,6 +612,14 @@ export function DashboardSection() {
                         )}
                       >
                         {rtl ? booking.serviceAr : booking.service}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          "whitespace-nowrap",
+                          rtl && "text-right font-arabic"
+                        )}
+                      >
+                        {rtl ? booking.branchNameAr || booking.branchName || "—" : booking.branchName || booking.branchNameAr || "—"}
                       </TableCell>
                       <TableCell
                         className={cn(

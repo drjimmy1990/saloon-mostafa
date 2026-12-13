@@ -1,13 +1,16 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServiceRoleClient } from '@/lib/supabase';
 import { getAuthUser } from '@/lib/auth';
+import { extractChannelBranchId } from '@/lib/channel-branch';
 
-// GET /api/dashboard - Dashboard stats
-export async function GET() {
+// GET /api/dashboard?branchId=... - Dashboard stats (optionally scoped to a branch)
+export async function GET(request: NextRequest) {
   try {
     const user = await getAuthUser();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const supabase = getServiceRoleClient();
+    const branchId = (new URL(request.url).searchParams.get('branchId') || '').trim();
+    const filterByBranch = Boolean(branchId && branchId !== 'all');
     
     // Fetch all data in parallel
     const [
@@ -15,17 +18,48 @@ export async function GET() {
       { data: products },
       { data: bookings },
       { data: clients },
+      { data: branches },
     ] = await Promise.all([
       supabase.from('Channel').select('*'),
       supabase.from('Product').select('*'),
       supabase.from('Booking').select('*, client:Client(*)'),
       supabase.from('Client').select('*, Message(id, platform_timestamp)'),
+      supabase.from('Branch').select('id, name, nameAr'),
     ]);
 
-    const safeChannels = channels || [];
-    const safeBookings = bookings || [];
-    const safeClients = clients || [];
-    const safeProducts = products || [];
+    const branchMap = new Map<string, { name: string; nameAr: string }>();
+    for (const br of branches || []) {
+      branchMap.set(br.id, { name: br.name || '', nameAr: br.nameAr || br.name || '' });
+    }
+
+    const allChannels = channels || [];
+    const channelTypeMap = new Map<string, string>();
+    const matchingChannelIds = new Set<string>();
+    for (const ch of allChannels) {
+      if (ch.type) channelTypeMap.set(ch.id, ch.type);
+      if (filterByBranch && extractChannelBranchId(ch) === branchId) {
+        matchingChannelIds.add(ch.id);
+      }
+    }
+
+    const safeChannels = filterByBranch
+      ? allChannels.filter(c => matchingChannelIds.has(c.id))
+      : allChannels;
+    const safeProducts = filterByBranch
+      ? (products || []).filter(p => p.branchId === branchId)
+      : (products || []);
+    const safeBookings = filterByBranch
+      ? (bookings || []).filter(b => b.branchId === branchId)
+      : (bookings || []);
+
+    const bookedClientIds = new Set<string>(
+      safeBookings.map(b => b.client_id).filter(Boolean)
+    );
+    const safeClients = filterByBranch
+      ? (clients || []).filter(
+          c => (c.channel_id && matchingChannelIds.has(c.channel_id)) || bookedClientIds.has(c.id)
+        )
+      : (clients || []);
 
     const activeChannels = safeChannels.filter(c => c.isActive).length;
     const totalBookings = safeBookings.length;
@@ -52,7 +86,8 @@ export async function GET() {
         activeConversations++;
       }
 
-      const cType = (client.platform || "").toLowerCase();
+      const resolvedPlatform = (client.channel_id ? channelTypeMap.get(client.channel_id) : null) || client.platform || "";
+      const cType = resolvedPlatform.toLowerCase();
       if (cType.includes("whatsapp")) channelPerformanceData[0].messages += count;
       else if (cType.includes("facebook") || cType.includes("messenger")) channelPerformanceData[1].messages += count;
       else if (cType.includes("instagram")) channelPerformanceData[2].messages += count;
@@ -77,6 +112,8 @@ export async function GET() {
         else if (cType.includes("manual")) channelAr = "يدوي";
         else if (cType.includes("website")) channelAr = "الموقع";
 
+        const br = b.branchId ? branchMap.get(b.branchId) : null;
+
         return {
           id: b.id,
           clientName: (b as any).client?.name || 'Unknown',
@@ -85,6 +122,8 @@ export async function GET() {
           serviceAr: b.serviceSummary,
           channel: b.channelType,
           channelAr: channelAr,
+          branchName: br?.name || '',
+          branchNameAr: br?.nameAr || '',
           date: new Date(b.bookingDate || b.createdAt).toISOString().split('T')[0],
           status: b.status || "pending"
         };

@@ -21,6 +21,7 @@ import {
   X,
   Trash2,
   Search,
+  Building2,
 } from "lucide-react";
 import {
   Card,
@@ -75,6 +76,15 @@ interface Client {
   createdAt: string;
   updatedAt: string;
   messages: ChatMessage[];
+  branchId?: string | null;
+  branchName?: string | null;
+  branchNameAr?: string | null;
+}
+
+interface BranchOption {
+  id: string;
+  name: string;
+  nameAr?: string;
 }
 
 // ─── Mock Data ────────────────────────────────────────────────────────────────
@@ -170,6 +180,8 @@ export function ChatSection() {
   const [mobileShowChat, setMobileShowChat] = useState(false);
   const [blockDialogContactId, setBlockDialogContactId] = useState<string | null>(null);
   const [channelFilter, setChannelFilter] = useState<ChannelType | "all">("all");
+  const [branchFilter, setBranchFilter] = useState<string>("all");
+  const [branches, setBranches] = useState<BranchOption[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [deleteChatId, setDeleteChatId] = useState<string | null>(null);
@@ -196,7 +208,14 @@ export function ChatSection() {
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
-  const fetchClients = useCallback(async (page = 1, append = false, search = "", channel: ChannelType | "all" = "all") => {
+  useEffect(() => {
+    fetch("/api/branches")
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => setBranches(Array.isArray(data) ? data : []))
+      .catch((err) => console.error("Failed to fetch branches", err));
+  }, []);
+
+  const fetchClients = useCallback(async (page = 1, append = false, search = "", channel: ChannelType | "all" = "all", branch = "all") => {
     try {
       if (page === 1) setIsLoading(true);
       else setIsLoadingMore(true);
@@ -204,6 +223,7 @@ export function ChatSection() {
       const params = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE) });
       if (search) params.set("search", search);
       if (channel && channel !== "all") params.set("platform", channel);
+      if (branch && branch !== "all") params.set("branchId", branch);
 
       const res = await fetch(`/api/clients?${params}`);
       if (!res.ok) {
@@ -239,6 +259,7 @@ export function ChatSection() {
       const params = new URLSearchParams({ page: "1", limit: String(clientPage * PAGE_SIZE) });
       if (debouncedSearch) params.set("search", debouncedSearch);
       if (channelFilter && channelFilter !== "all") params.set("platform", channelFilter);
+      if (branchFilter && branchFilter !== "all") params.set("branchId", branchFilter);
 
       const res = await fetch(`/api/clients?${params}`);
       if (!res.ok) {
@@ -254,13 +275,13 @@ export function ChatSection() {
     } catch (err) {
       console.error("Failed to refetch conversations", err);
     }
-  }, [clientPage, debouncedSearch, channelFilter]);
+  }, [clientPage, debouncedSearch, channelFilter, branchFilter]);
 
-  // Reset pagination and fetch when search or channel filter changes
+  // Reset pagination and fetch when search, channel, or branch filter changes
   useEffect(() => {
     setClientPage(1);
-    fetchClients(1, false, debouncedSearch, channelFilter);
-  }, [debouncedSearch, channelFilter, fetchClients]);
+    fetchClients(1, false, debouncedSearch, channelFilter, branchFilter);
+  }, [debouncedSearch, channelFilter, branchFilter, fetchClients]);
 
   // ─── Handle Direct Client Link from URL ───────────────────────────────────
   // Keep a ref to the latest clients list so the effect can check it
@@ -322,8 +343,8 @@ export function ChatSection() {
     if (isLoadingMore || !hasMore) return;
     const nextPage = clientPage + 1;
     setClientPage(nextPage);
-    fetchClients(nextPage, true, debouncedSearch, channelFilter);
-  }, [clientPage, hasMore, isLoadingMore, fetchClients, debouncedSearch, channelFilter]);
+    fetchClients(nextPage, true, debouncedSearch, channelFilter, branchFilter);
+  }, [clientPage, hasMore, isLoadingMore, fetchClients, debouncedSearch, channelFilter, branchFilter]);
 
   // IntersectionObserver for infinite scroll sentinel
   useEffect(() => {
@@ -707,8 +728,8 @@ export function ChatSection() {
   const conversationListPanel = (
     <div className="flex flex-col h-full min-h-0 overflow-hidden" dir={rtl ? "rtl" : "ltr"}>
       {/* Header */}
-      <div className="px-3 py-3 border-b">
-        <div className="flex items-center justify-between">
+      <div className="px-3 py-3 border-b space-y-2">
+        <div className="flex items-center justify-between gap-2">
           <h3 className={cn("font-semibold text-sm", rtl && "font-arabic text-right")}>
             {t(locale, "chat.conversations")}
           </h3>
@@ -723,6 +744,26 @@ export function ChatSection() {
             <option value="instagram">{rtl ? "انستجرام" : "Instagram"}</option>
           </select>
         </div>
+        {branches.length > 0 && (
+          <div className="flex items-center gap-1.5">
+            <Building2 className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+            <select
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              className={cn(
+                "w-full text-xs h-7 px-2 rounded-md border border-input bg-background outline-none focus:ring-1 focus:ring-ring",
+                rtl && "font-arabic"
+              )}
+            >
+              <option value="all">{rtl ? "جميع الفروع" : "All Branches"}</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {rtl ? b.nameAr || b.name : b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {/* Search Input */}
@@ -805,6 +846,17 @@ export function ChatSection() {
                                 className="text-[8px] px-1 py-0 h-3.5 leading-none shrink-0 bg-orange-100 text-orange-700 hover:bg-orange-100 dark:bg-orange-900/30 dark:text-orange-400"
                               >
                                 {rtl ? "البوت متوقف" : "AI Paused"}
+                              </Badge>
+                            )}
+                            {(conv.branchNameAr || conv.branchName) && (
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "text-[9px] px-1.5 py-0 h-4 leading-none shrink-0 font-normal border-emerald-200/80 bg-emerald-50/70 text-emerald-700 dark:border-emerald-800/50 dark:bg-emerald-950/30 dark:text-emerald-300",
+                                  rtl && "font-arabic"
+                                )}
+                              >
+                                {rtl ? conv.branchNameAr || conv.branchName : conv.branchName || conv.branchNameAr}
                               </Badge>
                             )}
                           </div>
@@ -890,6 +942,16 @@ export function ChatSection() {
                   ? (channelConfig[activeClient.platform] || channelConfig["whatsapp"]).labelAr
                   : (channelConfig[activeClient.platform] || channelConfig["whatsapp"]).label}
               </span>
+              {(activeClient.branchNameAr || activeClient.branchName) && (
+                <>
+                  <span className="text-[11px] text-muted-foreground/50">•</span>
+                  <span className={cn("text-[11px] font-medium text-emerald-700 dark:text-emerald-400", rtl && "font-arabic")}>
+                    {rtl
+                      ? activeClient.branchNameAr || activeClient.branchName
+                      : activeClient.branchName || activeClient.branchNameAr}
+                  </span>
+                </>
+              )}
               <span className="text-[11px] text-muted-foreground/50">•</span>
               <span className="text-[11px] text-muted-foreground/80 tabular-nums">
                 {activeClient.messages.length} {rtl ? "رسالة" : "msgs"}

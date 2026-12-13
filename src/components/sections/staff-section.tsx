@@ -19,6 +19,7 @@ import {
   X,
   PlusCircle,
   ShieldBan,
+  Building2,
 } from "lucide-react";
 import {
   Card,
@@ -137,6 +138,7 @@ export function StaffSection() {
   const [roles, setRoles] = useState<StaffRole[]>(DEFAULT_ROLES);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [branchFilter, setBranchFilter] = useState<string>("all");
 
   // Dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -293,15 +295,21 @@ export function StaffSection() {
   // ─── Filtered list ───────────────────────────────────────────────────────────
 
   const filteredStaff = useMemo(() => {
-    if (!searchQuery.trim()) return staffList;
+    let list = staffList;
+    if (branchFilter === "unassigned") {
+      list = list.filter((s) => !s.branchId);
+    } else if (branchFilter !== "all") {
+      list = list.filter((s) => s.branchId === branchFilter);
+    }
+    if (!searchQuery.trim()) return list;
     const q = searchQuery.toLowerCase();
-    return staffList.filter(
+    return list.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
         s.phone.toLowerCase().includes(q) ||
         s.role.toLowerCase().includes(q)
     );
-  }, [staffList, searchQuery]);
+  }, [staffList, searchQuery, branchFilter]);
 
   // ─── Handlers ────────────────────────────────────────────────────────────────
 
@@ -312,7 +320,7 @@ export function StaffSection() {
     setFormRole("stylist");
     setFormActive(true);
     setFormServices([]);
-    setFormBranchId("none");
+    setFormBranchId(branchFilter !== "all" && branchFilter !== "unassigned" ? branchFilter : "none");
     setDialogOpen(true);
   };
 
@@ -500,15 +508,36 @@ export function StaffSection() {
         </Button>
       </div>
 
-      {/* Search */}
-      <div className="relative max-w-sm">
-        <Search className={cn("absolute top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground", rtl ? "right-3" : "left-3")} />
-        <Input
-          placeholder={t(locale, "search")}
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className={cn("h-10", rtl ? "pr-10 text-right font-arabic" : "pl-10")}
-        />
+      {/* Search & Branch Filter */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1 max-w-sm">
+          <Search className={cn("absolute top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground", rtl ? "right-3" : "left-3")} />
+          <Input
+            placeholder={t(locale, "search")}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className={cn("h-10", rtl ? "pr-10 text-right font-arabic" : "pl-10")}
+          />
+        </div>
+        <Select value={branchFilter} onValueChange={setBranchFilter}>
+          <SelectTrigger className={cn("w-full sm:w-[200px] h-10", rtl && "font-arabic")}>
+            <Building2 className="w-4 h-4 text-muted-foreground shrink-0" />
+            <SelectValue placeholder={rtl ? "تصفية بالفرع" : "Filter by Branch"} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all" className={cn(rtl && "font-arabic")}>
+              {rtl ? "جميع الفروع" : "All Branches"}
+            </SelectItem>
+            {branches.map((b) => (
+              <SelectItem key={b.id} value={b.id} className={cn(rtl && "font-arabic")}>
+                {rtl ? b.nameAr || b.name : b.name}
+              </SelectItem>
+            ))}
+            <SelectItem value="unassigned" className={cn(rtl && "font-arabic")}>
+              {rtl ? "غير محدد" : "Unassigned"}
+            </SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {/* Table */}
