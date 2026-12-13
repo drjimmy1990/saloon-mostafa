@@ -377,17 +377,26 @@ export async function POST(req: NextRequest) {
       merged.paymentMethod === "in_salon" ||
       merged.paymentMethod === "salon";
 
-    // Auto-detect from bot_services_text in SystemSetting if not explicitly passed
+    // Auto-detect from per-branch or global bot_services_text in SystemSetting if not explicitly passed
     if (!skipPaymentRequested) {
       try {
-        const { data: settingRow } = await supabase
+        const keysToFetch = branchId
+          ? [`bot_services_text_${branchId}`, "bot_services_text"]
+          : ["bot_services_text"];
+        const { data: settingRows } = await supabase
           .from("SystemSetting")
-          .select("value")
-          .eq("key", "bot_services_text")
-          .maybeSingle();
+          .select("key, value")
+          .in("key", keysToFetch);
 
-        if (settingRow?.value) {
-          const match = settingRow.value.match(/حالة رابط.*دفع.*:\s*\[?(مفعل|معطل)\]?/);
+        const branchSetting = branchId
+          ? settingRows?.find((r) => r.key === `bot_services_text_${branchId}`)?.value?.trim()
+          : "";
+        const globalSetting =
+          settingRows?.find((r) => r.key === "bot_services_text")?.value?.trim() || "";
+        const effectiveText = branchSetting || globalSetting;
+
+        if (effectiveText) {
+          const match = effectiveText.match(/حالة رابط.*دفع.*:\s*\[?(مفعل|معطل)\]?/);
           if (match && match[1] === "معطل") {
             skipPaymentRequested = true;
           }
