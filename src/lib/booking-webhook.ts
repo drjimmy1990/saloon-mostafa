@@ -137,6 +137,98 @@ export interface BookingWebhookOptions {
   booking?: any;
 }
 
+const DEFAULT_ZERNIO_ACCOUNT_ID =
+  process.env.DEFAULT_ZERNIO_ACCOUNT_ID || "6a4a53109d9472faae8493e7";
+
+function extractChannelBranchId(channel: any): string {
+  if (!channel) return "";
+  if (typeof channel.branchId === "string" && channel.branchId.trim()) {
+    return channel.branchId.trim();
+  }
+  const vars = channel.variables;
+  if (!vars) return "";
+  if (Array.isArray(vars)) {
+    const found = vars.find(
+      (v: any) =>
+        v &&
+        typeof v.name === "string" &&
+        (v.name.trim() === "branch_id" || v.name.trim() === "branchId")
+    );
+    return found?.value ? String(found.value).trim() : "";
+  }
+  if (typeof vars === "object") {
+    const val = vars.branch_id ?? vars.branchId ?? "";
+    return String(val).trim();
+  }
+  return "";
+}
+
+function extractChannelZernioKey(channel: any): string {
+  if (!channel || !channel.credentials) return "";
+  const creds = channel.credentials;
+  if (Array.isArray(creds)) {
+    const found = creds.find(
+      (c: any) =>
+        c &&
+        typeof c.key === "string" &&
+        ["evolution_api", "zernio_api_key", "api_key"].includes(
+          c.key.trim().toLowerCase()
+        )
+    );
+    return found?.value ? String(found.value).trim() : "";
+  }
+  if (typeof creds === "object") {
+    const val =
+      creds.zernio_api_key ?? creds.evolution_api ?? creds.api_key ?? "";
+    return String(val).trim();
+  }
+  return "";
+}
+
+function resolveWhatsAppChannelConfig(
+  whatsappChannels: any[] | null | undefined,
+  branchId?: string | null,
+  clientChannelId?: string | null
+): { accountId: string; apiKey: string } {
+  const validChannels = (whatsappChannels || []).filter(
+    (ch) =>
+      ch &&
+      typeof ch.name === "string" &&
+      ch.name.trim() !== "" &&
+      ch.name.trim().toLowerCase() !== "test"
+  );
+
+  const normalizedBranchId = branchId ? String(branchId).trim() : "";
+  if (normalizedBranchId) {
+    const byBranch = validChannels.find(
+      (ch) => extractChannelBranchId(ch) === normalizedBranchId
+    );
+    if (byBranch) {
+      return {
+        accountId: byBranch.name.trim(),
+        apiKey: extractChannelZernioKey(byBranch),
+      };
+    }
+  }
+
+  const normalizedClientChannelId = clientChannelId
+    ? String(clientChannelId).trim()
+    : "";
+  if (normalizedClientChannelId) {
+    const byClientChannel = validChannels.find(
+      (ch) => String(ch.id || "").trim() === normalizedClientChannelId
+    );
+    if (byClientChannel) {
+      return {
+        accountId: byClientChannel.name.trim(),
+        apiKey: extractChannelZernioKey(byClientChannel),
+      };
+    }
+  }
+
+  return { accountId: DEFAULT_ZERNIO_ACCOUNT_ID, apiKey: "" };
+}
+
 /**
  * Dispatch booking confirmation webhook to configured n8n endpoint.
  * Non-blocking, fails gracefully with informative logging.
@@ -177,7 +269,7 @@ export async function dispatchBookingWebhook(
     }
 
     // 3. Resilient parallel fetch for related entities (avoids foreign key join issues)
-    const [clientRes, serviceRes, staffRes, branchRes] = await Promise.all([
+    const [clientRes, serviceRes, staffRes, branchRes, whatsappChannelsRes] = await Promise.all([
       booking.client_id
         ? supabase.from("Client").select("*").eq("id", booking.client_id).maybeSingle()
         : Promise.resolve({ data: null }),
@@ -190,12 +282,24 @@ export async function dispatchBookingWebhook(
       booking.branchId
         ? supabase.from("Branch").select("id, name, nameAr").eq("id", booking.branchId).maybeSingle()
         : Promise.resolve({ data: null }),
+      supabase
+        .from("Channel")
+        .select("*")
+        .eq("type", "whatsapp")
+        .eq("isActive", true),
     ]);
 
     const client = clientRes.data || booking.client || {};
     const service = serviceRes.data || booking.service || {};
     const staff = staffRes.data || booking.staff || {};
     const branch = branchRes.data || booking.branch || {};
+    const whatsappChannelConfig = resolveWhatsAppChannelConfig(
+      whatsappChannelsRes.data,
+      booking.branchId || branch.id,
+      client.channel_id
+    );
+    const whatsappAccountId = whatsappChannelConfig.accountId;
+    const whatsappApiKey = whatsappChannelConfig.apiKey;
 
     const customerName = (client.name || "عميلة صالون نون").trim();
     const rawPhone = client.phone || "";
@@ -259,6 +363,8 @@ export async function dispatchBookingWebhook(
       timestamp: new Date().toISOString(),
       booking_id: booking.id,
       booking_code: bookingCode,
+      account_id: whatsappAccountId,
+      ...(whatsappApiKey ? { zernio_api_key: whatsappApiKey } : {}),
       template_name: "noon_booking_confirmationv2",
       template_language: "ar",
       customer_phone: whatsappPhone,
@@ -326,14 +432,14 @@ export async function dispatchBookingWebhook(
       parameters_array: template7Params,
       // Ready-to-send payload for Zernio API / Custom HTTP Request node
       zernio_city_doctor_payload: {
-        accountId: "6a4a53109d9472faae8493e7",
+        accountId: whatsappAccountId,
         participantId: whatsappPhone,
         templateName: "city_doctor_booking_confirmation",
         templateLanguage: "en",
         templateParams: template5Params,
       },
       zernio_noon_booking_payload: {
-        accountId: "6a4a53109d9472faae8493e7",
+        accountId: whatsappAccountId,
         participantId: whatsappPhone,
         templateName: "noon_booking_confirmationv2",
         templateLanguage: "ar",
