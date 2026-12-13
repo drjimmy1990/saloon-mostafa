@@ -4,7 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from "react";
 import { useAppStore } from "@/lib/store";
 import { t, isRTL } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { supabase } from "@/lib/supabase";
+import { createClient as createBrowserSupabase } from "@/utils/supabase/client";
 import { useSearchParams } from "next/navigation";
 import {
   MessageCircle,
@@ -215,6 +215,15 @@ export function ChatSection() {
       .catch((err) => console.error("Failed to fetch branches", err));
   }, []);
 
+  // Keep messages already lazy-loaded for a client when a list refetch returns it without messages
+  // (the list endpoint omits messages, which otherwise wiped the open chat -> "0 messages").
+  const mergeLoadedMessages = (prev: Client[], next: Client[]): Client[] =>
+    next.map(c => {
+      if (c.messages && c.messages.length > 0) return c;
+      const old = prev.find(p => p.id === c.id);
+      return old && old.messages && old.messages.length > 0 ? { ...c, messages: old.messages } : c;
+    });
+
   const fetchClients = useCallback(async (page = 1, append = false, search = "", channel: ChannelType | "all" = "all", branch = "all") => {
     try {
       if (page === 1) setIsLoading(true);
@@ -237,7 +246,7 @@ export function ChatSection() {
       const newClients = allClients.filter(c => (c.last_message_preview && c.last_message_preview.trim() !== "") || (c.messages && c.messages.length > 0));
 
       setClients(prev => {
-        if (!append) return newClients;
+        if (!append) return mergeLoadedMessages(prev, newClients);
         const existingIds = new Set(prev.map(c => c.id));
         const unique = newClients.filter(c => !existingIds.has(c.id));
         return [...prev, ...unique];
@@ -269,7 +278,7 @@ export function ChatSection() {
       const json = await res.json();
       const allClients: Client[] = json.data || [];
       const withMessages = allClients.filter(c => (c.last_message_preview && c.last_message_preview.trim() !== "") || (c.messages && c.messages.length > 0));
-      setClients(withMessages);
+      setClients(prev => mergeLoadedMessages(prev, withMessages));
       // Use raw result count instead of unfiltered total
       setHasMore(allClients.length >= clientPage * PAGE_SIZE);
     } catch (err) {
@@ -368,14 +377,53 @@ export function ChatSection() {
   const refetchClientsRef = useRef(refetchClients);
   refetchClientsRef.current = refetchClients;
 
+  // Last time any realtime event arrived; the polling fallback below only runs when
+  // realtime has been silent, so it costs nothing while realtime is healthy.
+  const lastRealtimeEventAtRef = useRef<number>(0);
+  const realtimeStatusRef = useRef<string>("INIT");
+
   useEffect(() => {
-    const channel = supabase
+    // Session-aware client so realtime runs as the logged-in staff user (RLS: dashboard_read_*)
+    const supabase = createBrowserSupabase();
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryCount = 0;
+    const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
+      // Re-auth the socket whenever the access token is refreshed (expires ~1h)
+      if (session?.access_token) supabase.realtime.setAuth(session.access_token);
+    });
+
+    const scheduleResubscribe = () => {
+      if (cancelled || retryTimer) return;
+      const delay = Math.min(30000, 2000 * Math.pow(2, retryCount++));
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        subscribe();
+      }, delay);
+    };
+
+    let generation = 0;
+    const subscribe = async () => {
+    if (cancelled) return;
+    // Callbacks from a channel we've already replaced (e.g. its CLOSED on removal) are ignored
+    const gen = ++generation;
+    if (channel) {
+      const old = channel;
+      channel = null;
+      try { await supabase.removeChannel(old); } catch { /* ignore */ }
+    }
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.access_token) supabase.realtime.setAuth(session.access_token);
+    if (cancelled || gen !== generation) return;
+    channel = supabase
       .channel("chat-realtime")
       // Listen for new messages inserted into the Message table
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "Message" },
         (payload) => {
+          lastRealtimeEventAtRef.current = Date.now();
           const newMsg = payload.new as ChatMessage;
           setClients((prev) => {
             // Check if the message's client_id matches any loaded client
@@ -403,6 +451,7 @@ export function ChatSection() {
         "postgres_changes",
         { event: "UPDATE", schema: "public", table: "Client" },
         (payload) => {
+          lastRealtimeEventAtRef.current = Date.now();
           const updatedClient = payload.new as Partial<Client> & { id: string };
           setClients((prev) =>
             prev.map((c) =>
@@ -427,16 +476,30 @@ export function ChatSection() {
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "Client" },
         () => {
+          lastRealtimeEventAtRef.current = Date.now();
           // A brand new client appeared — refetch the list
           refetchClientsRef.current();
         }
       )
-      .subscribe((status) => {
-        console.log("[Realtime] chat-realtime channel status:", status);
+      .subscribe((status, err) => {
+        if (cancelled || gen !== generation) return;
+        realtimeStatusRef.current = status;
+        console.log("[Realtime] chat-realtime channel status:", status, err ? String(err) : "");
+        if (status === "SUBSCRIBED") {
+          retryCount = 0;
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          scheduleResubscribe();
+        }
       });
+    };
+
+    subscribe();
 
     return () => {
-      supabase.removeChannel(channel);
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      authSub.subscription.unsubscribe();
+      if (channel) supabase.removeChannel(channel);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -450,12 +513,8 @@ export function ChatSection() {
     if (!activeChatId) return;
     if (loadedMessageClientIds.has(activeChatId)) return;
 
-    const existing = clientsRef.current.find((c) => c.id === activeChatId);
-    if (existing && existing.messages && existing.messages.length > 0) {
-      setLoadedMessageClientIds((prev) => new Set(prev).add(activeChatId));
-      return;
-    }
-
+    // Always fetch full history the first time a chat is opened: realtime may have
+    // already injected only the newest messages, which previously hid the history.
     setIsLoadingMessages(true);
     fetch(`/api/clients/${activeChatId}`)
       .then((res) => {
@@ -467,7 +526,17 @@ export function ChatSection() {
         if (data && Array.isArray(data.messages)) {
           setClients((prev) =>
             prev.map((c) =>
-              c.id === activeChatId ? { ...c, messages: data.messages } : c
+              c.id === activeChatId
+                ? {
+                    ...c,
+                    messages: [
+                      ...data.messages,
+                      ...(c.messages || []).filter(
+                        (m) => !data.messages.some((d: ChatMessage) => d.id === m.id)
+                      ),
+                    ],
+                  }
+                : c
             )
           );
         }
@@ -475,6 +544,60 @@ export function ChatSection() {
       .catch((err) => console.error("Failed to load client messages:", err))
       .finally(() => setIsLoadingMessages(false));
   }, [activeChatId, loadedMessageClientIds]);
+
+  // Add messages to a client's conversation, skipping any id already present
+  const appendMessages = useCallback((clientId: string, msgs: ChatMessage[]) => {
+    if (!msgs.length) return;
+    setClients((prev) =>
+      prev.map((c) => {
+        if (c.id !== clientId) return c;
+        const existing = c.messages || [];
+        const fresh = msgs.filter((m) => m && m.id && !existing.some((e) => e.id === m.id));
+        return fresh.length ? { ...c, messages: [...existing, ...fresh] } : c;
+      })
+    );
+  }, []);
+
+  // ─── Fallback sync when realtime is silent ─────────────────────────────
+  // While the page is visible and no realtime event arrived recently, refresh the
+  // list and the open conversation every 20s; also refresh once on tab focus.
+  const activeChatIdRef = useRef<string | null>(null);
+  activeChatIdRef.current = activeChatId;
+
+  useEffect(() => {
+    let inFlight = false;
+    const sync = async (force = false) => {
+      if (inFlight) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      const silentFor = Date.now() - lastRealtimeEventAtRef.current;
+      if (!force && realtimeStatusRef.current === "SUBSCRIBED" && silentFor < 60000) return;
+      inFlight = true;
+      try {
+        refetchClientsRef.current();
+        const id = activeChatIdRef.current;
+        if (id) {
+          const res = await fetch(`/api/clients/${id}`);
+          if (res.ok) {
+            const data = await res.json();
+            if (data && Array.isArray(data.messages)) appendMessages(id, data.messages);
+          }
+        }
+      } catch (err) {
+        console.error("Fallback sync failed", err);
+      } finally {
+        inFlight = false;
+      }
+    };
+    const interval = setInterval(() => sync(false), 20000);
+    const onVisible = () => { if (document.visibilityState === "visible") sync(true); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [appendMessages]);
 
   // Auto-scroll to bottom when conversation changes or messages update
   useEffect(() => {
@@ -516,18 +639,27 @@ export function ChatSection() {
     const text = messageInput;
     setMessageInput("");
 
+    const sendToClientId = activeChatId;
     try {
-      await fetch(`/api/messages`, {
+      const res = await fetch(`/api/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          client_id: activeChatId,
+          client_id: sendToClientId,
           sender_type: "agent",
           content_type: "text",
           text_content: text,
           platform_timestamp: new Date().toISOString()
         }),
       });
+      if (res.ok) {
+        // Show the saved message right away; the realtime INSERT (if it arrives) is deduped by id
+        const saved = await res.json().catch(() => null);
+        if (saved && saved.id) appendMessages(sendToClientId, [saved as ChatMessage]);
+      } else {
+        console.error("Send message failed with status", res.status);
+        setMessageInput(text);
+      }
       refetchClients();
     } catch (err) {
       console.error("Failed to send message", err);
