@@ -197,19 +197,18 @@ function BookingForm() {
       // The booking API already created the Paymob intention and returned
       // the checkout URL. Use it directly — do NOT call /api/payment/intent
       // again as that will fail with "reference already exists" on Paymob.
-      if (paymentMethod === "card" && depositAmount > 0) {
-        if (data.paymentUrl) {
-          // Hard redirect to Paymob checkout — success screen is shown
-          // only AFTER Paymob redirects back to /booking/success?code=...
-          window.location.href = data.paymentUrl;
-          return; // Stop here — do NOT show success screen
-        } else {
-          // Paymob URL was not generated (e.g. Paymob misconfigured on server).
-          // Do NOT let the booking appear as confirmed to the user.
-          toast.error("تعذر إنشاء رابط الدفع. يرجى التواصل معنا لإتمام الحجز.");
-          console.error("Card payment required but no paymentUrl returned:", data);
-          return; // Stop — booking stays as waiting_payment in DB
-        }
+      if (data.paymentUrl) {
+        // Hard redirect to Paymob checkout — success screen is shown
+        // only AFTER Paymob redirects back to /booking/success?code=...
+        window.location.href = data.paymentUrl;
+        return; // Stop here — do NOT show success screen
+      }
+      if (paymentMethod === "card" && depositAmount > 0 && data.requiresPayment !== false) {
+        // Paymob URL was not generated (e.g. Paymob misconfigured on server).
+        // Do NOT let the booking appear as confirmed to the user.
+        toast.error("تعذر إنشاء رابط الدفع. يرجى التواصل معنا لإتمام الحجز.");
+        console.error("Card payment required but no paymentUrl returned:", data);
+        return; // Stop — booking stays as waiting_payment in DB
       }
       // ── CASH / FREE BOOKING ─────────────────────────────────────
       setBookingResult(data); setQueueNumber(data.queueNumber || null); setSubmitted(true);
